@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-Parse a YunExpress / China Post multi-sheet Excel rate card into compact JSON files
+Parse a YunExpress / China Post multi-sheet Excel rate card (including all auxiliary
+size, unserviced, remote postcode, and Australia zone sheets) into compact JSON files
 used by calc_shipping.py (zero third-party dependencies required at runtime).
 
 Usage:
@@ -38,7 +39,6 @@ def parse_float(val, default=0.0):
 
 
 def parse_weight_range(s):
-    """Parse weight bracket strings like '0＜W≤0.1', '0.1<W<=0.2', '0-2'."""
     if not s:
         return None
     s = str(s).strip().replace(" ", "").replace("＜", "<").replace("≤", "<=").replace("＞", ">").replace("≥", ">=")
@@ -55,7 +55,6 @@ def parse_weight_range(s):
 
 
 def infer_cargo_types(channel_name):
-    """Infer supported cargo attributes from channel name."""
     name = channel_name
     if "化妆品" in name:
         return ["化妆品"]
@@ -90,18 +89,22 @@ def infer_service_flags(channel_name, cat1, cat2):
 
 
 def extract_volumetric_divisor(channel_name, notes_text):
-    """Extract default volumetric divisor from channel name or notes."""
     if "18000" in channel_name or "/18000" in notes_text:
         return 18000
-    if "中国邮政EMS" in channel_name:
-        return 6000  # EMS: exempt under 3kg, /6000 for >=3kg
+    if "中包" in channel_name or "/12000" in notes_text:
+        return 12000
+    if "服装" in channel_name or "不计材积" in notes_text:
+        return 0
+    if "日本黑猫" in channel_name:
+        return 9000
+    if "中国邮政EMS" in channel_name or "中国邮政E特快" in channel_name:
+        return 6000
     if "中国邮政EUB" in channel_name or "中国邮政小包平邮" in channel_name:
-        return 0  # Actual weight only
-    if "轻小件" in channel_name and "免泡" in notes_text:
-        return 8000
-    # Look for default /8000 or /6000 in notes
+        return 0
     if "/8000" in notes_text:
         return 8000
+    if "/9000" in notes_text:
+        return 9000
     if "/6000" in notes_text:
         return 6000
     if "/5000" in notes_text:
@@ -110,14 +113,13 @@ def extract_volumetric_divisor(channel_name, notes_text):
 
 
 def parse_channel_sheet(ws, sheet_name, meta):
-    """Parse one channel sheet, supporting both per_kg and first_additional sub-tables."""
     rates = []
     notes_lines = []
     code = meta.get("code", "")
     effective = meta.get("effective", "")
 
     header_map = None
-    pricing_mode = None  # 'per_kg' or 'first_add'
+    pricing_mode = None
     in_notes = False
 
     for row in ws.iter_rows(values_only=True):
@@ -131,7 +133,6 @@ def parse_channel_sheet(ws, sheet_name, meta):
             if m:
                 code = m.group(1)
 
-        # Detect table header row
         if "国家/地区" in vals and any("重量" in v for v in vals):
             header_map = {}
             for idx, v in enumerate(vals):
@@ -165,7 +166,6 @@ def parse_channel_sheet(ws, sheet_name, meta):
             in_notes = False
             continue
 
-        # Detect start of notes section
         if any(v.startswith("备注说明") or v.startswith("一、计费重量") or v.startswith("1.根据欧盟海关") for v in vals[:3]):
             in_notes = True
 
@@ -225,10 +225,9 @@ def parse_channel_sheet(ws, sheet_name, meta):
     vol_divisor = extract_volumetric_divisor(sheet_name, notes_text)
     flags = infer_service_flags(sheet_name, meta.get("cat1", ""), meta.get("cat2", ""))
 
-    # Extract concise key highlights from notes
     has_eu_customs_note = "临时固定关税" in notes_text or "包裹处理费" in notes_text
-    ems_pack_weight = 0.05 if "包材重0.05KG" in notes_text else 0.0
-    ems_vol_threshold = 3.0 if "实重3KG以上计泡" in notes_text else 0.0
+    pack_weight = 0.05 if "包材重0.05KG" in notes_text else 0.0
+    vol_threshold = 3.0 if "实重3KG以上计泡" in notes_text else 0.0
 
     return {
         "name": sheet_name,
@@ -239,8 +238,8 @@ def parse_channel_sheet(ws, sheet_name, meta):
         "effective": effective,
         "cargo_types": infer_cargo_types(sheet_name),
         "vol_divisor": vol_divisor,
-        "pack_weight_kg": ems_pack_weight,
-        "vol_threshold_kg": ems_vol_threshold,
+        "pack_weight_kg": pack_weight,
+        "vol_threshold_kg": vol_threshold,
         "eu_customs_fee_note": has_eu_customs_note,
         **flags,
         "rates": rates,
@@ -248,27 +247,53 @@ def parse_channel_sheet(ws, sheet_name, meta):
 
 
 def merge_numeric_ranges(ranges):
-    """Compress list of (start_int, end_int, fee) into minimal merged intervals."""
-    by_fee = defaultdict(list)
-    for s, e, f in ranges:
-        by_fee[f].append((s, e))
+    """Compress list of (start_int, end_int, value) into minimal merged intervals."""
+    by_val = defaultdict(list)
+    for s, e, v in ranges:
+        if s > e:
+            s, e = e, s
+        by_val[v].append((s, e))
     merged = []
-    for fee, ivs in by_fee.items():
+    for val, ivs in by_val.items():
         ivs.sort()
         cur_s, cur_e = ivs[0]
         for s, e in ivs[1:]:
             if s <= cur_e + 1:
                 cur_e = max(cur_e, e)
             else:
-                merged.append([cur_s, cur_e, fee])
+                merged.append([cur_s, cur_e, val])
                 cur_s, cur_e = s, e
-        merged.append([cur_s, cur_e, fee])
+        merged.append([cur_s, cur_e, val])
     merged.sort()
     return merged
 
 
+def parse_dim_expr(expr):
+    """Parse Chinese dimension expressions from 尺寸表 into structured limits."""
+    if not expr or expr.strip() in ("/", "-", "--", "无"):
+        return None
+    s = expr.replace("×", "*").replace("x", "*").replace("X", "*").replace("CM", "cm").replace("Cm", "cm")
+    rule = {"raw": expr}
+    # Check for 3D box like 59*49*39 or 59cm*49cm*39cm
+    m_box = re.search(r"(\d+(?:\.\d+)?)\s*(?:cm)?\s*\*\s*(\d+(?:\.\d+)?)\s*(?:cm)?\s*\*\s*(\d+(?:\.\d+)?)", s)
+    if m_box:
+        rule["box"] = sorted([float(m_box.group(1)), float(m_box.group(2)), float(m_box.group(3))], reverse=True)
+    # Check for max single side: 最长边≤105 / 单边不超过100 / L<175
+    m_l = re.search(r"(?:最长边|单边(?:长度)?)\s*(?:不超过|不超|≤|<|<=)\s*(\d+(?:\.\d+)?)", s)
+    if m_l:
+        rule["max_l"] = float(m_l.group(1))
+    # Check for sum of 3 sides: L+W+H≤160 / L+H+W<200 / 长+宽+高≤90 / 三边(?:之和)?不超150
+    m_sum = re.search(r"(?:L\+W\+H|L\+H\+W|长\+宽\+高|三边(?:之和)?)\s*(?:不超过|不超|≤|<|<=)\s*(\d+(?:\.\d+)?)", s, re.IGNORECASE)
+    if m_sum:
+        rule["max_sum"] = float(m_sum.group(1))
+    # Check for girth L+2*(W+H) <= 300
+    m_girth = re.search(r"L\+2\*?\(W\+H\)\s*(?:≤|<|<=)\s*(\d+(?:\.\d+)?)", s, re.IGNORECASE)
+    if m_girth:
+        rule["max_girth"] = float(m_girth.group(1))
+    return rule if len(rule) > 1 else None
+
+
 def parse_size_sheet(wb):
-    """Parse 尺寸表 into {channel_name: {country: {min, normal, surcharge_150}}}."""
     if "尺寸表" not in wb.sheetnames:
         return {}
     ws = wb["尺寸表"]
@@ -284,37 +309,40 @@ def parse_size_sheet(wb):
             cur_channel = vals[1]
         country = vals[2]
         if cur_channel and country:
-            sizes[cur_channel][country] = {
+            entry = {
                 "min": vals[3],
-                "normal": vals[4],
-                "surcharge_150": vals[5] if len(vals) > 5 else "",
+                "normal": parse_dim_expr(vals[4]),
+                "surcharge_150": parse_dim_expr(vals[5]) if len(vals) > 5 else None,
             }
+            if entry["normal"] or entry["surcharge_150"]:
+                sizes[cur_channel][country] = entry
     return dict(sizes)
 
 
-def parse_remote_postcodes(wb):
-    """Parse US, UK, EU bulky, EU medium remote postcode sheets into compact ranges."""
+def parse_remote_and_unserviced(wb):
     remote = {
-        "us_bulky": [],       # [start_int, end_int, fee]
-        "us_express_unserviced": [],  # [start_int, end_int, 0]
-        "uk_remote": [],      # [start_prefix, end_prefix, fee]
-        "eu_bulky": {},       # country -> [[start_int, end_int, fee], ...]
-        "eu_medium": {},      # country -> [[start_int, end_int, fee], ...]
+        "us_bulky": [],
+        "us_express_unserviced": [],
+        "uk_remote": [],
+        "eu_bulky": {},
+        "eu_medium": {},
+        "jp_remote": [],        # [[start_7digit, end_7digit, region_label], ...]
+        "kr_remote": [],        # [[start_5digit, end_5digit, 1], ...]
+        "au_zones": {},         # group_key -> [[start_4digit, end_4digit, zone_str], ...]
+        "unserviced_num": {},   # channel -> country -> [[start_int, end_int, 1], ...]
+        "unserviced_str": {},   # channel -> country -> [[start_str, end_str], ...]
     }
 
     # 1. 美国偏远邮编地区
     if "美国偏远邮编地区" in wb.sheetnames:
         ws = wb["美国偏远邮编地区"]
-        bulky_raw = []
-        exp_raw = []
+        bulky_raw, exp_raw = [], []
         for i, row in enumerate(ws.iter_rows(values_only=True), 1):
             if i <= 3:
                 continue
             vals = [clean_str(c) for c in row[:10]]
-            # Left table: col 2 start, col 3 end, col 5 fee
             if len(vals) >= 6 and vals[2].isdigit() and vals[3].isdigit():
                 bulky_raw.append((int(vals[2]), int(vals[3]), parse_float(vals[5], 40.0)))
-            # Right table: col 8 start, col 9 end
             if len(vals) >= 10 and vals[8].isdigit() and vals[9].isdigit():
                 exp_raw.append((int(vals[8]), int(vals[9]), 0.0))
         if bulky_raw:
@@ -332,7 +360,7 @@ def parse_remote_postcodes(wb):
             if len(vals) >= 6 and vals[1] == "英国" and vals[2]:
                 remote["uk_remote"].append([vals[2].upper(), (vals[3] or vals[2]).upper(), parse_float(vals[5], 9.0)])
 
-    # 3. 欧洲大货偏远邮编 & 欧洲中包偏远邮编
+    # 3. 欧洲大货 & 中包偏远邮编
     for sname, key, default_fee in [("欧洲大货偏远邮编", "eu_bulky", 200.0), ("欧洲中包偏远邮编", "eu_medium", 140.0)]:
         if sname not in wb.sheetnames:
             continue
@@ -343,11 +371,96 @@ def parse_remote_postcodes(wb):
                 continue
             vals = [clean_str(c) for c in row[:6]]
             if len(vals) >= 6 and vals[1] and vals[2]:
-                s_digits = re.sub(r"\D", "", vals[2])
-                e_digits = re.sub(r"\D", "", vals[3] or vals[2])
-                if s_digits and e_digits:
-                    by_country[vals[1]].append((int(s_digits), int(e_digits), parse_float(vals[5], default_fee)))
+                sd = re.sub(r"\D", "", vals[2])
+                ed = re.sub(r"\D", "", vals[3] or vals[2])
+                if sd and ed:
+                    by_country[vals[1]].append((int(sd), int(ed), parse_float(vals[5], default_fee)))
         remote[key] = {c: merge_numeric_ranges(rs) for c, rs in by_country.items()}
+
+    # 4. 日本偏远地区邮编 (北海道 col 2, 冲绳 col 4, 离岛 col 6)
+    if "日本偏远地区邮编" in wb.sheetnames:
+        ws = wb["日本偏远地区邮编"]
+        jp_raw = []
+        for i, row in enumerate(ws.iter_rows(values_only=True), 1):
+            if i <= 1:
+                continue
+            vals = [clean_str(c) for c in row[:8]]
+            for col_idx, label in [(2, "北海道"), (4, "冲绳"), (6, "离岛")]:
+                if col_idx < len(vals) and vals[col_idx]:
+                    d = re.sub(r"\D", "", vals[col_idx])
+                    if len(d) == 7:
+                        z = int(d)
+                        jp_raw.append((z, z, label))
+        if jp_raw:
+            remote["jp_remote"] = merge_numeric_ranges(jp_raw)
+
+    # 5. 韩国偏远地区
+    if "韩国偏远地区" in wb.sheetnames:
+        ws = wb["韩国偏远地区"]
+        kr_raw = []
+        for i, row in enumerate(ws.iter_rows(values_only=True), 1):
+            if i <= 2:
+                continue
+            vals = [clean_str(c) for c in row[:4]]
+            if len(vals) >= 3 and vals[2].isdigit():
+                z = int(vals[2])
+                kr_raw.append((z, z, 1))
+        if kr_raw:
+            remote["kr_remote"] = merge_numeric_ranges(kr_raw)
+
+    # 6. 澳大利亚分区邮编 (group_a: 特货/轻小件/标快 cols 1-2; group_b: 特惠/服装/化妆品/精选 cols 4-5; group_c: 区域专线 cols 8-9)
+    if "澳大利亚分区邮编" in wb.sheetnames:
+        ws = wb["澳大利亚分区邮编"]
+        ga, gb, gc = [], [], []
+        for i, row in enumerate(ws.iter_rows(values_only=True), 1):
+            if i <= 6:
+                continue
+            vals = [clean_str(c) for c in row[:10]]
+            if len(vals) >= 3 and vals[1].isdigit() and "区" in vals[2]:
+                ga.append((int(vals[1]), int(vals[1]), vals[2]))
+            if len(vals) >= 6 and vals[4].isdigit() and "区" in vals[5]:
+                gb.append((int(vals[4]), int(vals[4]), vals[5]))
+            if len(vals) >= 10 and vals[8].isdigit() and "区" in vals[9]:
+                gc.append((int(vals[8]), int(vals[8]), vals[9]))
+        if ga:
+            remote["au_zones"]["group_a"] = merge_numeric_ranges(ga)
+        if gb:
+            remote["au_zones"]["group_b"] = merge_numeric_ranges(gb)
+        if gc:
+            remote["au_zones"]["group_c"] = merge_numeric_ranges(gc)
+
+    # 7. 不可到地区清单 (32,112 rows: col 1=channel, col 2=country, col 7=start_zip, col 8=end_zip)
+    if "不可到地区清单" in wb.sheetnames:
+        ws = wb["不可到地区清单"]
+        num_map = defaultdict(lambda: defaultdict(list))
+        str_map = defaultdict(lambda: defaultdict(set))
+        for i, row in enumerate(ws.iter_rows(values_only=True), 1):
+            if i <= 2:
+                continue
+            vals = [clean_str(c) for c in row[:10]]
+            ch = vals[1] if len(vals) > 1 else ""
+            ctry = vals[2] if len(vals) > 2 else ""
+            sz = vals[7] if len(vals) > 7 else ""
+            ez = vals[8] if len(vals) > 8 else ""
+            if not ch or not ctry or not sz:
+                continue
+            ez = ez or sz
+            sz_clean = sz.replace("-", "").replace(" ", "").upper()
+            ez_clean = ez.replace("-", "").replace(" ", "").upper()
+            if sz_clean.isdigit() and ez_clean.isdigit():
+                if ctry == "美国" and len(sz_clean) == 9 and len(ez_clean) == 9:
+                    sz_clean, ez_clean = sz_clean[:5], ez_clean[:5]
+                num_map[ch][ctry].append((int(sz_clean), int(ez_clean), 1))
+            else:
+                str_map[ch][ctry].add((sz_clean, ez_clean))
+        remote["unserviced_num"] = {
+            ch: {ctry: merge_numeric_ranges(rs) for ctry, rs in cmap.items()}
+            for ch, cmap in num_map.items()
+        }
+        remote["unserviced_str"] = {
+            ch: {ctry: sorted(list(s)) for ctry, s in cmap.items()}
+            for ch, cmap in str_map.items()
+        }
 
     return remote
 
@@ -362,7 +475,6 @@ def main():
     os.makedirs(args.out_dir, exist_ok=True)
     wb = openpyxl.load_workbook(args.excel_path, read_only=True, data_only=True)
 
-    # Read catalog metadata
     catalog = {}
     if "报价总目录" in wb.sheetnames:
         ws_cat = wb["报价总目录"]
@@ -389,7 +501,7 @@ def main():
                 channels.append(ch)
 
     sizes = parse_size_sheet(wb)
-    remote = parse_remote_postcodes(wb)
+    remote = parse_remote_and_unserviced(wb)
 
     rates_payload = {
         "source_file": os.path.basename(args.excel_path),
@@ -407,11 +519,12 @@ def main():
     with open(remote_path, "w", encoding="utf-8") as f:
         json.dump(remote, f, ensure_ascii=False, separators=(",", ":"))
 
-    total_rows = sum(len(c["rates"]) for c in channels)
-    print(f"Extracted {len(channels)} channels ({total_rows} rate rows) -> {rates_path} ({os.path.getsize(rates_path)/1024:.1f} KB)")
-    print(f"Extracted remote postcodes -> {remote_path} ({os.path.getsize(remote_path)/1024:.1f} KB)")
-    print(f"  US bulky ranges: {len(remote['us_bulky'])}, US express unserviced: {len(remote['us_express_unserviced'])}, UK remote: {len(remote['uk_remote'])}")
-    print(f"  EU bulky countries: {len(remote['eu_bulky'])}, EU medium countries: {len(remote['eu_medium'])}")
+    print(f"Extracted {len(channels)} channels ({sum(len(c['rates']) for c in channels)} rows) -> {rates_path} ({os.path.getsize(rates_path)/1024:.1f} KB)")
+    print(f"Size table entries: {sum(len(v) for v in sizes.values())} channel-country rules")
+    print(f"Remote & unserviced -> {remote_path} ({os.path.getsize(remote_path)/1024:.1f} KB)")
+    print(f"  JP remote ranges: {len(remote['jp_remote'])}, KR remote ranges: {len(remote['kr_remote'])}")
+    print(f"  AU zone groups: { {k: len(v) for k, v in remote['au_zones'].items()} }")
+    print(f"  Unserviced numeric channels: {len(remote['unserviced_num'])}, string channels: {len(remote['unserviced_str'])}")
 
 
 if __name__ == "__main__":

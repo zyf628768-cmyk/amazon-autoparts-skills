@@ -24,6 +24,7 @@ python3 scripts/calc_shipping.py \
   --weight "<Weight_in_kg_or_g>" \
   --dims "<L*W*H_cm>" \
   --cargo "<普货|带电|化妆品|服装|特货>" \
+  --item "<Product_Name_or_Title>" \
   --top 3
 ```
 

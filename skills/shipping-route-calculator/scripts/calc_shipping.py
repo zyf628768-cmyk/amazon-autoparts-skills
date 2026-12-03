@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 Zero-dependency logistics route & shipping cost calculator.
-Reads pre-parsed assets/rates_data.json and assets/remote_postcodes.json
-and returns the top N optimal shipping routes for a given destination and parcel.
+Integrates all 36 rate sheets + 尺寸表 + 不可到地区清单 + 澳大利亚分区邮编 +
+美/英/欧/日/韩偏远邮编 + 禁运品清单校验.
 """
 import argparse
 import bisect
@@ -44,6 +44,13 @@ COUNTRY_ALIASES = {
     "br": "巴西", "brazil": "巴西", "巴西": "巴西",
     "sa": "沙特", "saudi arabia": "沙特", "沙特": "沙特",
     "ae": "阿联酋", "uae": "阿联酋", "阿联酋": "阿联酋",
+    "il": "以色列", "israel": "以色列", "以色列": "以色列",
+    "za": "南非", "south africa": "南非", "南非": "南非",
+    "cl": "智利", "chile": "智利", "智利": "智利",
+    "my": "马来西亚", "malaysia": "马来西亚", "马来西亚": "马来西亚",
+    "th": "泰国", "thailand": "泰国", "泰国": "泰国",
+    "vn": "越南", "vietnam": "越南", "越南": "越南",
+    "ph": "菲律宾", "philippines": "菲律宾", "菲律宾": "菲律宾",
 }
 
 EU_COUNTRIES = {
@@ -63,15 +70,11 @@ CARGO_ALIASES = {
 
 
 def normalize_country(raw):
-    key = raw.strip().lower()
-    if key in COUNTRY_ALIASES:
-        return COUNTRY_ALIASES[key]
-    return raw.strip()
+    return COUNTRY_ALIASES.get(raw.strip().lower(), raw.strip())
 
 
 def normalize_cargo(raw):
-    key = raw.strip().lower()
-    return CARGO_ALIASES.get(key, raw.strip())
+    return CARGO_ALIASES.get(raw.strip().lower(), raw.strip())
 
 
 def parse_weight_kg(raw, unit="kg"):
@@ -94,8 +97,7 @@ def parse_dims_cm(raw):
     nums = re.findall(r"\d+(?:\.\d+)?", str(raw))
     if len(nums) != 3:
         raise ValueError(f"尺寸格式应为 长*宽*高(cm)，例如 45*12*8，当前输入: {raw}")
-    dims = sorted([float(x) for x in nums], reverse=True)
-    return dims  # [L, W, H] with L >= W >= H
+    return sorted([float(x) for x in nums], reverse=True)
 
 
 def is_us_island_or_military(postcode):
@@ -105,12 +107,10 @@ def is_us_island_or_military(postcode):
     if len(digits) < 5:
         return False
     z = int(digits)
-    # Puerto Rico / USVI (00600-00999), APO/FPO (09000-09999, 96200-96699), Hawaii (96700-96899), Alaska (99500-99999)
     return (600 <= z <= 999) or (9000 <= z <= 9999) or (96200 <= z <= 96899) or (99500 <= z <= 99999)
 
 
 def lookup_numeric_range(ranges, code_int):
-    """Binary search in sorted [[start, end, fee], ...]. Returns fee or None."""
     if not ranges:
         return None
     starts = [r[0] for r in ranges]
@@ -120,10 +120,92 @@ def lookup_numeric_range(ranges, code_int):
     return None
 
 
+def check_prohibited_item(item_text, country, prohibited_db):
+    """Return (hard_blocks: list[str], warnings: list[str])."""
+    if not item_text or not prohibited_db:
+        return [], []
+    text_low = item_text.lower()
+    hard_blocks = []
+    warnings = []
+
+    def match_kw(kw):
+        kw_low = kw.lower()
+        if re.search(r"[a-z]", kw_low):
+            return bool(re.search(r"\b" + re.escape(kw_low) + r"\b", text_low))
+        return kw_low in text_low
+
+    for rule in prohibited_db.get("global_hard_block", []):
+        hits = [kw for kw in rule["keywords"] if match_kw(kw)]
+        if hits:
+            hard_blocks.append(f"{rule['category']}（命中: {', '.join(hits)}）")
+
+    for rule in prohibited_db.get("country_specific", {}).get(country, []):
+        hits = [kw for kw in rule["keywords"] if match_kw(kw)]
+        if hits:
+            hard_blocks.append(f"{rule['category']}（命中: {', '.join(hits)}）")
+
+    for rule in prohibited_db.get("auto_parts_warnings", []):
+        hits = [kw for kw in rule["keywords"] if match_kw(kw)]
+        if hits:
+            warnings.append(f"{rule['category']}（命中: {', '.join(hits)}）")
+
+    return hard_blocks, warnings
+
+
+def check_unserviced_postcode(channel_name, country, postcode, remote_db):
+    """Check 不可到地区清单 (32,112 rows)."""
+    if not postcode:
+        return False, ""
+    pc_clean = re.sub(r"[\s-]", "", str(postcode).strip().upper())
+    digits = re.sub(r"\D", "", pc_clean)
+
+    # Numeric ranges check
+    num_by_ch = remote_db.get("unserviced_num", {}).get(channel_name, {})
+    if country in num_by_ch and digits:
+        chk_digits = digits[:5] if country == "美国" and len(digits) >= 5 else digits
+        if lookup_numeric_range(num_by_ch[country], int(chk_digits)) is not None:
+            return True, f"邮编 {postcode} 在【不可到地区清单】中"
+
+    # String prefix/range check (e.g. UK/CA alphanumeric)
+    str_by_ch = remote_db.get("unserviced_str", {}).get(channel_name, {})
+    if country in str_by_ch:
+        outward = str(postcode).strip().upper().split()[0]
+        for s_str, e_str in str_by_ch[country]:
+            if pc_clean.startswith(s_str) or outward == s_str or (len(outward) == len(s_str) and s_str <= outward <= e_str and outward[:2] == s_str[:2]):
+                return True, f"邮编 {postcode} 在【不可到地区清单】中"
+
+    return False, ""
+
+
+def resolve_australia_zone(channel_name, postcode, remote_db):
+    """Resolve 1区/2区/3区 from 澳大利亚分区邮编."""
+    if not postcode:
+        return ""
+    digits = re.sub(r"\D", "", str(postcode))
+    if not digits:
+        return ""
+    z = int(digits[:4])
+    au_zones = remote_db.get("au_zones", {})
+    if "区域专线" in channel_name:
+        group = "group_c"
+    elif any(k in channel_name for k in ("特货", "轻小件", "标快")):
+        group = "group_a"
+    else:
+        group = "group_b"
+    zone = lookup_numeric_range(au_zones.get(group, []), z)
+    return zone or ""
+
+
 def check_remote_surcharge(channel_name, country, postcode, remote_db):
     """Return (surcharge_rmb, note, blocked_bool)."""
     if not postcode:
         return 0.0, "", False
+
+    # 0. Check 不可到地区清单 first
+    unserviced, un_note = check_unserviced_postcode(channel_name, country, postcode, remote_db)
+    if unserviced:
+        return 0.0, un_note, True
+
     pc = str(postcode).strip().upper()
     digits = re.sub(r"\D", "", pc)
 
@@ -138,8 +220,7 @@ def check_remote_surcharge(channel_name, country, postcode, remote_db):
             if fee is not None and fee > 0:
                 return fee, f"美国大货偏远邮编附加费 +{fee:.0f} RMB", False
         if "特快" in channel_name:
-            hit = lookup_numeric_range(remote_db.get("us_express_unserviced", []), z)
-            if hit is not None:
+            if lookup_numeric_range(remote_db.get("us_express_unserviced", []), z) is not None:
                 return 0.0, "美国特快偏远邮编暂不服务", True
 
     if country == "英国":
@@ -160,34 +241,119 @@ def check_remote_surcharge(channel_name, country, postcode, remote_db):
             if fee is not None and fee > 0:
                 return fee, f"欧洲中包偏远邮编附加费 +{fee:.0f} RMB", False
 
+    if country == "日本" and len(digits) >= 7:
+        region = lookup_numeric_range(remote_db.get("jp_remote", []), int(digits[:7]))
+        if region:
+            if "岛屿" in channel_name or "中国邮政" in channel_name or "日本黑猫" in channel_name:
+                return 0.0, f"支持日本{region}偏远邮编", False
+            return 0.0, f"日本{region}偏远邮编不可达(建议走岛屿专线/日本黑猫)", True
+
+    if country == "韩国" and len(digits) >= 5:
+        if lookup_numeric_range(remote_db.get("kr_remote", []), int(digits[:5])) is not None:
+            if "云途全球专线挂号（特惠" in channel_name:
+                return 0.0, "韩国偏远地区不可达", True
+
     return 0.0, "", False
 
 
-def check_size_surcharge_or_block(channel_name, country, dims):
-    """Basic dimension check for major channels. Returns (surcharge_rmb, note, blocked_bool)."""
+def fits_dim_rule(dims, rule):
+    if not rule:
+        return False
+    L, W, H = dims
+    if "box" in rule:
+        bL, bW, bH = rule["box"]
+        if L > bL or W > bW or H > bH:
+            return False
+    if "max_l" in rule and L > rule["max_l"]:
+        return False
+    if "max_sum" in rule and (L + W + H) > rule["max_sum"]:
+        return False
+    if "max_girth" in rule and (L + 2 * (W + H)) > rule["max_girth"]:
+        return False
+    return True
+
+
+def check_size_surcharge_or_block(channel_name, country, dims, size_limits):
+    """Check 尺寸表 exact rule first, then channel-specific rules."""
     if not dims:
         return 0.0, "", False
     L, W, H = dims
     girth_sum = L + W + H
     girth_2wh = L + 2 * (W + H)
 
+    # 1. Exact 尺寸表 match (covers 127 channel-country entries including AU, NO, CA, JP, MX, BR, ZA, SG, MY, TH, IL, etc.)
+    ch_sizes = size_limits.get(channel_name, {}) if size_limits else {}
+    if country in ch_sizes:
+        entry = ch_sizes[country]
+        norm = entry.get("normal")
+        sur = entry.get("surcharge_150")
+        if norm and fits_dim_rule(dims, norm):
+            return 0.0, "", False
+        if sur and fits_dim_rule(dims, sur):
+            return 150.0, f"超标准尺寸({norm['raw'] if norm else ''})加收 +150 RMB", False
+        if norm:
+            return 0.0, f"超尺寸表限制({norm['raw']})", True
+
+    # 2. Channel-level rules for 大货18000 / 中包 / 轻小件 / 邮政 / 常规云途
     if "大货18000" in channel_name:
         if country == "美国":
             if L > 240 or girth_2wh > 320:
-                return 0.0, f"超美国大货最大尺寸(L≤240且L+2(W+H)≤320)", True
+                return 0.0, "超美国大货最大尺寸(L≤240且L+2(W+H)≤320)", True
             if L >= 120 or W >= 76 or girth_2wh >= 265:
                 return 150.0, "超标尺寸加收 +150 RMB", False
-        else:
+        elif country == "英国":
+            if L >= 180 or girth_2wh >= 420:
+                return 0.0, "超英国大货最大尺寸(L<180且L+2(W+H)<420)", True
+        elif country in ("法国", "西班牙"):
             if L >= 200 or girth_2wh >= 300:
-                return 0.0, f"超欧洲大货尺寸限制", True
+                return 0.0, f"超{country}大货最大尺寸(L<200且L+2(W+H)<300)", True
             if L >= 175:
-                fee = 350.0 if country == "西班牙" else (200.0 if country == "法国" else 150.0)
+                fee = 350.0 if country == "西班牙" else 200.0
                 return fee, f"超长附加费 +{fee:.0f} RMB", False
+        elif country in ("卢森堡", "罗马尼亚", "瑞典", "斯洛文尼亚", "荷兰", "拉脱维亚", "匈牙利", "爱尔兰", "斯洛伐克", "丹麦", "捷克", "保加利亚", "比利时", "奥地利", "葡萄牙", "希腊", "波兰", "爱沙尼亚", "芬兰", "立陶宛"):
+            if L >= 175 or girth_2wh >= 300:
+                return 0.0, f"超{country}大货尺寸限制(L<175且L+2(W+H)<300)", True
+        else:
+            if L >= 250 or girth_2wh >= 330:
+                return 0.0, "超大货最大尺寸(L<250且L+2(W+H)<330)", True
+            if L >= 175 or girth_2wh >= 300:
+                return 150.0, "超长附加费 +150 RMB", False
         return 0.0, "", False
 
     if "中包" in channel_name:
-        if L > 120 or girth_2wh > 260:
-            return 0.0, "超中包尺寸限制(L≤120cm)", True
+        if country == "美国":
+            if L >= 76 or girth_2wh >= 265:
+                return 0.0, "超美国中包尺寸限制(L<76cm且L+2(W+H)<265cm)", True
+        elif country in ("法国", "克罗地亚", "斯洛文尼亚", "比利时"):
+            if L >= 100 or girth_sum >= 150:
+                return 0.0, f"超{country}中包尺寸限制(L<100且L+W+H<150cm)", True
+        elif country == "西班牙":
+            if L >= 120 or girth_sum >= 210:
+                return 0.0, "超西班牙中包尺寸限制(L<120且L+W+H<210cm)", True
+        elif country == "葡萄牙":
+            if L >= 80 or girth_sum > 180:
+                return 0.0, "超葡萄牙中包尺寸限制(L<80且L+W+H≤180cm)", True
+        elif country == "爱尔兰":
+            if L >= 208 or girth_2wh > 325:
+                return 0.0, "超爱尔兰中包尺寸限制(L<208且L+2(W+H)≤325cm)", True
+        elif country == "荷兰":
+            if L > 80 or W > 60 or H > 50:
+                return 0.0, "超荷兰中包尺寸限制(80×60×50cm)", True
+        elif country == "奥地利":
+            if L > 100 or W > 60 or H > 60:
+                return 0.0, "超奥地利中包尺寸限制(100×60×60cm)", True
+        elif country == "匈牙利":
+            if L > 110 or W > 60 or H > 60:
+                return 0.0, "超匈牙利中包尺寸限制(110×60×60cm)", True
+        elif country == "斯洛伐克":
+            if L >= 175 or girth_2wh > 300:
+                return 0.0, "超斯洛伐克中包尺寸限制(L<175且L+2(W+H)≤300cm)", True
+        elif country == "瑞士":
+            if L > 60 or W > 60 or H > 60:
+                return 0.0, "超瑞士中包尺寸限制(60×60×60cm)", True
+        else:
+            if L > 119 or W > 49 or H > 39:
+                return 0.0, "超中包尺寸限制(119×49×39cm)", True
         return 0.0, "", False
 
     if "轻小件" in channel_name:
@@ -200,12 +366,11 @@ def check_size_surcharge_or_block(channel_name, country, dims):
             return 0.0, "超邮政小包/EUB尺寸限制(单边≤60且三边和≤90)", True
         return 0.0, "", False
 
-    if "中国邮政EMS" in channel_name:
+    if "中国邮政EMS" in channel_name or "中国邮政E特快" in channel_name:
         if L > 105 or girth_sum > 170:
-            return 0.0, "超EMS尺寸限制(单边≤105且三边和≤170)", True
+            return 0.0, "超EMS/E特快尺寸限制(单边≤105且三边和≤170)", True
         return 0.0, "", False
 
-    # Standard YunExpress lines (US 55*40*35 normal / 68*43*43 +150; EU 60*40*35)
     if "云途" in channel_name:
         if country == "美国":
             if L > 68 or W > 43 or H > 43:
@@ -219,36 +384,46 @@ def check_size_surcharge_or_block(channel_name, country, dims):
 
 
 def compute_billable_weight(channel, country, actual_kg, dims):
-    """Compute billable weight (kg) considering volumetric weight and pack weight."""
+    ch_name = channel.get("name", "")
     w = actual_kg + channel.get("pack_weight_kg", 0.0)
     divisor = channel.get("vol_divisor", 8000)
     vol_kg = 0.0
     if dims and divisor > 0:
-        # Country-specific divisor overrides for standard YunExpress lines
-        eff_div = divisor
-        if divisor == 8000:
+        if "轻小件" in ch_name and country == "日本":
+            eff_div = 0
+        elif "平邮" in ch_name and country == "美国":
+            eff_div = 0
+        elif "中包" in ch_name:
+            eff_div = 8000 if country == "日本" else 12000
+        elif divisor == 8000:
             if country == "日本":
                 eff_div = 9000
             elif country in ("新加坡", "马来西亚", "泰国", "越南", "哥伦比亚"):
                 eff_div = 5000
-            elif country in ("新西兰", "巴西"):
+            elif country in ("新西兰", "巴西", "智利", "南非"):
                 eff_div = 6000
-        vol_kg = (dims[0] * dims[1] * dims[2]) / float(eff_div)
+            else:
+                eff_div = 8000
+        else:
+            eff_div = divisor
 
-        # EMS exempt under 3kg
-        vol_thresh = channel.get("vol_threshold_kg", 0.0)
-        if vol_thresh > 0 and actual_kg < vol_thresh:
-            vol_kg = 0.0
-        # Canada / New Zealand 2x volumetric exemption on standard lines
-        elif divisor == 8000 and country in ("加拿大", "新西兰") and vol_kg < 2.0 * actual_kg:
-            vol_kg = 0.0
+        if eff_div > 0:
+            vol_kg = (dims[0] * dims[1] * dims[2]) / float(eff_div)
+            vol_thresh = channel.get("vol_threshold_kg", 0.0)
+            if vol_thresh > 0 and actual_kg < vol_thresh and country not in ("朝鲜", "哈萨克斯坦"):
+                vol_kg = 0.0
+            elif ("中包" in ch_name and country == "加拿大") and vol_kg < 2.0 * actual_kg:
+                vol_kg = 0.0
+            elif ("轻小件" in ch_name and country == "澳大利亚") and vol_kg < 2.0 * actual_kg:
+                vol_kg = 0.0
+            elif divisor == 8000 and country in ("加拿大", "新西兰") and vol_kg < 2.0 * actual_kg:
+                vol_kg = 0.0
 
     billable = max(w, vol_kg)
     return billable, vol_kg
 
 
 def calc_bracket_cost(entry, billable_kg):
-    """Calculate base freight cost (RMB) for a matched rate bracket."""
     min_w = entry.get("min_w", 0.0)
     step = entry.get("step", 0.0)
     eff_w = max(billable_kg, min_w) if min_w > 0 else billable_kg
@@ -260,7 +435,6 @@ def calc_bracket_cost(entry, billable_kg):
         base = eff_w * entry["rate_kg"] + entry.get("reg_fee", 0.0)
         return base * discount, eff_w
     else:
-        # first_add: first_fee covers first `step` (or 0.5kg default), then add_fee per step
         unit = step if step > 0 else 0.5
         if eff_w <= unit:
             raw = entry["first_fee"]
@@ -278,7 +452,7 @@ def parse_transit_days(transit_str):
     return sum(nums[:2]) / float(len(nums[:2]))
 
 
-def find_routes(country, weight_kg, dims=None, postcode="", cargo="普货",
+def find_routes(country, weight_kg, dims=None, postcode="", cargo="普货", item_name="",
                 include_untracked=False, top_n=3, sort_mode="cheapest", assets_dir=None):
     if assets_dir is None:
         assets_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets")
@@ -287,26 +461,41 @@ def find_routes(country, weight_kg, dims=None, postcode="", cargo="普货",
         rates_db = json.load(f)
     with open(os.path.join(assets_dir, "remote_postcodes.json"), "r", encoding="utf-8") as f:
         remote_db = json.load(f)
+    prohibited_path = os.path.join(assets_dir, "prohibited_items.json")
+    prohibited_db = json.load(open(prohibited_path, "r", encoding="utf-8")) if os.path.exists(prohibited_path) else {}
 
     country_cn = normalize_country(country)
     cargo_cn = normalize_cargo(cargo)
+    size_limits = rates_db.get("size_limits", {})
+
+    hard_blocks, item_warnings = check_prohibited_item(item_name, country_cn, prohibited_db)
+    if hard_blocks:
+        return {
+            "query": {
+                "country": country_cn, "postcode": postcode, "actual_kg": round(weight_kg, 3),
+                "dims_cm": dims, "cargo": cargo_cn, "item_name": item_name, "sort_mode": sort_mode,
+            },
+            "source_file": rates_db.get("source_file", ""),
+            "prohibited_blocks": hard_blocks,
+            "item_warnings": item_warnings,
+            "total_eligible_channels": 0,
+            "top_routes": [],
+            "skipped_count": 0,
+        }
 
     candidates = []
     skipped = []
 
     for ch in rates_db["channels"]:
-        # Tracked filter
         if not include_untracked and not ch.get("tracked", True):
             continue
-        # Cargo compatibility filter (avoid recommending 带电-only lines for 普货 unless requested)
         supported = ch.get("cargo_types", ["普货"])
         if cargo_cn not in supported:
             continue
         if cargo_cn == "普货" and "带电" in ch["name"]:
             continue
 
-        # Company routing policy:
-        # 1) 墨西哥只能走「全球精选专线挂号」; 其他国家不能选「全球精选专线挂号」
+        # Company routing policy
         is_global_select = "全球精选专线挂号" in ch["name"]
         if country_cn == "墨西哥":
             if not is_global_select:
@@ -317,26 +506,30 @@ def find_routes(country, weight_kg, dims=None, postcode="", cargo="普货",
                 skipped.append((ch["name"], "全球精选专线挂号仅限墨西哥使用"))
                 continue
 
-        # Remote postcode check
         rem_fee, rem_note, rem_blocked = check_remote_surcharge(ch["name"], country_cn, postcode, remote_db)
         if rem_blocked:
             skipped.append((ch["name"], rem_note))
             continue
 
-        # Size check
-        size_fee, size_note, size_blocked = check_size_surcharge_or_block(ch["name"], country_cn, dims)
+        size_fee, size_note, size_blocked = check_size_surcharge_or_block(ch["name"], country_cn, dims, size_limits)
         if size_blocked:
             skipped.append((ch["name"], size_note))
             continue
 
         billable_kg, vol_kg = compute_billable_weight(ch, country_cn, weight_kg, dims)
-
-        # Match rate bracket for this country
         matched_entries = [r for r in ch["rates"] if r["country"] == country_cn]
         if not matched_entries:
             continue
 
-        # Prefer default zone (empty or '1区') if multiple zones exist
+        # Australia postcode zone matching
+        target_zone = ""
+        if country_cn == "澳大利亚" and postcode:
+            target_zone = resolve_australia_zone(ch["name"], postcode, remote_db)
+            if target_zone:
+                zoned = [r for r in matched_entries if r.get("zone") == target_zone]
+                if zoned:
+                    matched_entries = zoned
+
         best_for_channel = None
         for r in matched_entries:
             if r["w_min"] < billable_kg <= r["w_max"] or (billable_kg == 0 and r["w_min"] == 0):
@@ -370,9 +563,6 @@ def find_routes(country, weight_kg, dims=None, postcode="", cargo="普货",
         if best_for_channel:
             candidates.append(best_for_channel)
 
-    # Company priority tiers:
-    # - 欧洲 (含欧盟国家及英国): 优先选择 AMZ 欧洲专线 (-AMZ)
-    # - 其他非墨西哥国家: 优先选择 云途全球专线挂号（特惠普货/带电）; 岛屿/偏远或不可达时自然回退其他渠道
     EUROPE_REGION = EU_COUNTRIES | {"英国"}
     def priority_rank(c):
         ch_name = c["channel"]
@@ -380,7 +570,6 @@ def find_routes(country, weight_kg, dims=None, postcode="", cargo="普货",
             return 0
         if country_cn in EUROPE_REGION:
             return 0 if "-AMZ" in ch_name.upper() else 1
-        # Other countries: prefer 云途全球专线挂号（特惠普货/带电）
         if "云途全球专线挂号（特惠" in ch_name:
             return 0
         return 1
@@ -394,22 +583,13 @@ def find_routes(country, weight_kg, dims=None, postcode="", cargo="普货",
     candidates.sort(key=lambda x: (x["priority_tier"], x["total_cost_rmb"], x["avg_days"]))
 
     if sort_mode == "balanced" and len(candidates) > 3:
-        selected = []
-        used = set()
-        # 1. Cheapest
-        selected.append({**candidates[0], "tag": "最便宜"})
+        selected, used = [], set()
+        selected.append({**candidates[0], "tag": "首选推荐"})
         used.add(candidates[0]["channel"])
-        # 2. Fastest
         fastest = sorted(candidates, key=lambda x: (x["avg_days"], x["total_cost_rmb"]))[0]
         if fastest["channel"] not in used:
             selected.append({**fastest, "tag": "时效最快"})
             used.add(fastest["channel"])
-        # 3. Best value (fast tier or second cheapest)
-        for c in candidates:
-            if c["channel"] not in used and c["speed_tier"] == "快速":
-                selected.append({**c, "tag": "性价比推荐"})
-                used.add(c["channel"])
-                break
         for c in candidates:
             if len(selected) >= top_n:
                 break
@@ -422,14 +602,12 @@ def find_routes(country, weight_kg, dims=None, postcode="", cargo="普货",
 
     return {
         "query": {
-            "country": country_cn,
-            "postcode": postcode,
-            "actual_kg": round(weight_kg, 3),
-            "dims_cm": dims,
-            "cargo": cargo_cn,
-            "sort_mode": sort_mode,
+            "country": country_cn, "postcode": postcode, "actual_kg": round(weight_kg, 3),
+            "dims_cm": dims, "cargo": cargo_cn, "item_name": item_name, "sort_mode": sort_mode,
         },
         "source_file": rates_db.get("source_file", ""),
+        "prohibited_blocks": [],
+        "item_warnings": item_warnings,
         "total_eligible_channels": len(candidates),
         "top_routes": results,
         "skipped_count": len(skipped),
@@ -442,11 +620,11 @@ def main():
     parser.add_argument("--weight", required=True, help="Actual weight (default kg, e.g. 0.8 or 800g)")
     parser.add_argument("--unit", default="kg", choices=["kg", "g", "lb"], help="Weight unit if not suffixed")
     parser.add_argument("--dims", default="", help="Parcel dimensions L*W*H in cm (e.g. 45*12*8)")
-    parser.add_argument("--postcode", default="", help="Destination postcode (for remote area checks)")
+    parser.add_argument("--postcode", default="", help="Destination postcode (for remote/unserviced/zone checks)")
     parser.add_argument("--cargo", default="普货", help="Cargo type: 普货/带电/化妆品/服装/特货")
+    parser.add_argument("--item", default="", help="Product name or title (for prohibited item screening)")
     parser.add_argument("--top", type=int, default=3, help="Number of routes to return (default 3)")
-    parser.add_argument("--sort", default="cheapest", choices=["cheapest", "balanced"],
-                        help="cheapest=lowest total cost top N; balanced=cheapest+fastest+value")
+    parser.add_argument("--sort", default="cheapest", choices=["cheapest", "balanced"])
     parser.add_argument("--include-untracked", action="store_true", help="Include untracked postal lines")
     parser.add_argument("--json", action="store_true", help="Output raw JSON")
     args = parser.parse_args()
@@ -454,14 +632,9 @@ def main():
     w_kg = parse_weight_kg(args.weight, args.unit)
     dims = parse_dims_cm(args.dims) if args.dims else None
     res = find_routes(
-        country=args.country,
-        weight_kg=w_kg,
-        dims=dims,
-        postcode=args.postcode,
-        cargo=args.cargo,
-        include_untracked=args.include_untracked,
-        top_n=args.top,
-        sort_mode=args.sort,
+        country=args.country, weight_kg=w_kg, dims=dims, postcode=args.postcode,
+        cargo=args.cargo, item_name=args.item, include_untracked=args.include_untracked,
+        top_n=args.top, sort_mode=args.sort,
     )
 
     if args.json:
@@ -472,6 +645,19 @@ def main():
     print(f"目的地: {q['country']}" + (f" (邮编: {q['postcode']})" if q["postcode"] else "") +
           f" | 实重: {q['actual_kg']} kg | 属性: {q['cargo']}" +
           (f" | 尺寸: {'×'.join(str(x) for x in q['dims_cm'])} cm" if q["dims_cm"] else ""))
+
+    if res.get("prohibited_blocks"):
+        print("\n⛔ 【违禁品拦截】检测到禁运/限运物品，禁止直接发货：")
+        for b in res["prohibited_blocks"]:
+            print(f"  - {b}")
+        print("请核实商品成分/属性并咨询货代客服确认是否可走特货或改渠道。")
+        return
+
+    if res.get("item_warnings"):
+        print("\n⚠️ 【敏感汽配提醒】：")
+        for w in res["item_warnings"]:
+            print(f"  - {w}")
+
     print(f"匹配可用渠道: {res['total_eligible_channels']} 条 (报价来源: {res['source_file']})\n")
 
     if not res["top_routes"]:

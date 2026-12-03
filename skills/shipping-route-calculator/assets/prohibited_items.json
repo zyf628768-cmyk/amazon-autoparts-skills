@@ -1,0 +1,48 @@
+{
+  "global_hard_block": [
+    {
+      "category": "易燃易爆/安全气囊/压缩气罐",
+      "keywords": ["安全气囊", "airbag", "气囊模块", "火药", "烟花", "鞭炮", "打火机", "lighter", "瓦斯", "丁烷", "butane", "压缩气罐", "aerosol", "gas canister", "灭火器", "fire extinguisher"]
+    },
+    {
+      "category": "纯电池/移动电源/超功率电池",
+      "keywords": ["纯电池", "pure battery", "移动电源", "充电宝", "power bank", "lithium battery pack", "电瓶", "蓄电池", "car battery"]
+    },
+    {
+      "category": "易燃液体/油漆/胶水/机油/冷却液",
+      "keywords": ["油漆", "喷漆", "spray paint", "touch up paint", "胶水", "粘合剂", "adhesive", "super glue", "汽油", "煤油", "酒精", "alcohol", "机油", "润滑油", "engine oil", "motor oil", "lubricant", "刹车油", "brake fluid", "防冻液", "冷却液", "coolant fluid", "antifreeze", "香水", "perfume", "指甲油", "nail polish"]
+    },
+    {
+      "category": "腐蚀性/有毒/放射性化学品",
+      "keywords": ["硫酸", "盐酸", "硝酸", "双氧水", "农药", "pesticide", "corrosive", "acid"]
+    },
+    {
+      "category": "武器弹药/管制刀具",
+      "keywords": ["枪支", "弹药", "匕首", "管制刀具", "弹簧刀", "电击器", "电棍", "甩棍", "弓箭", "gun", "ammunition", "dagger", "taser"]
+    }
+  ],
+  "country_specific": {
+    "墨西哥": [
+      {
+        "category": "墨西哥严禁液体/膏体/粉末/喷雾/颗粒",
+        "keywords": ["液体", "liquid", "膏体", "paste", "cream", "粉末", "powder", "喷雾", "spray", "颗粒", "granule", "润滑脂", "grease", "密封胶", "sealant", "silicone"]
+      }
+    ],
+    "日本": [
+      {
+        "category": "日本线路严禁易燃液体/压缩气体/锂电池/原木动植物制品",
+        "keywords": ["锂电池", "lithium", "压缩气体", "气雾剂", "蜡烛", "原木", "种子", "植物", "毛皮"]
+      }
+    ]
+  },
+  "auto_parts_warnings": [
+    {
+      "category": "疑似含气压/液压件（请确认是否泄压或符合航空安全标准）",
+      "keywords": ["gas spring", "gas strut", "shock absorber", "减震器", "液压撑杆", "气压撑杆", "lift support"]
+    },
+    {
+      "category": "疑似含磁性部件（需确认弱磁/做磁检）",
+      "keywords": ["magnet", "magnetic", "强磁", "磁铁", "扬声器", "speaker", "电机", "motor"]
+    }
+  ]
+}
