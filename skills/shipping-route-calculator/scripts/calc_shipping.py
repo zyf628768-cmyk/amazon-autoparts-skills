@@ -305,6 +305,18 @@ def find_routes(country, weight_kg, dims=None, postcode="", cargo="普货",
         if cargo_cn == "普货" and "带电" in ch["name"]:
             continue
 
+        # Company routing policy:
+        # 1) 墨西哥只能走「全球精选专线挂号」; 其他国家不能选「全球精选专线挂号」
+        is_global_select = "全球精选专线挂号" in ch["name"]
+        if country_cn == "墨西哥":
+            if not is_global_select:
+                skipped.append((ch["name"], "墨西哥仅限走云途全球精选专线挂号"))
+                continue
+        else:
+            if is_global_select:
+                skipped.append((ch["name"], "全球精选专线挂号仅限墨西哥使用"))
+                continue
+
         # Remote postcode check
         rem_fee, rem_note, rem_blocked = check_remote_surcharge(ch["name"], country_cn, postcode, remote_db)
         if rem_blocked:
@@ -358,7 +370,28 @@ def find_routes(country, weight_kg, dims=None, postcode="", cargo="普货",
         if best_for_channel:
             candidates.append(best_for_channel)
 
-    candidates.sort(key=lambda x: (x["total_cost_rmb"], x["avg_days"]))
+    # Company priority tiers:
+    # - 欧洲 (含欧盟国家及英国): 优先选择 AMZ 欧洲专线 (-AMZ)
+    # - 其他非墨西哥国家: 优先选择 云途全球专线挂号（特惠普货/带电）; 岛屿/偏远或不可达时自然回退其他渠道
+    EUROPE_REGION = EU_COUNTRIES | {"英国"}
+    def priority_rank(c):
+        ch_name = c["channel"]
+        if country_cn == "墨西哥":
+            return 0
+        if country_cn in EUROPE_REGION:
+            return 0 if "-AMZ" in ch_name.upper() else 1
+        # Other countries: prefer 云途全球专线挂号（特惠普货/带电）
+        if "云途全球专线挂号（特惠" in ch_name:
+            return 0
+        return 1
+
+    for c in candidates:
+        c["priority_tier"] = priority_rank(c)
+        if c["priority_tier"] == 0:
+            pref_label = "墨西哥指定渠道" if country_cn == "墨西哥" else ("欧洲AMZ优先" if country_cn in EUROPE_REGION else "默认优先渠道")
+            c["notes"] = f"{pref_label}；{c['notes']}" if c["notes"] else pref_label
+
+    candidates.sort(key=lambda x: (x["priority_tier"], x["total_cost_rmb"], x["avg_days"]))
 
     if sort_mode == "balanced" and len(candidates) > 3:
         selected = []

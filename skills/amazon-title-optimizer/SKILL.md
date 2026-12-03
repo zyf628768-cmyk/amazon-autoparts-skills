@@ -17,7 +17,7 @@ Convert raw scraped auto-parts titles into compliant two-part Amazon titles whil
 Follow `references/title_rules.md`:
 
 1. Extract the brand, all compatible models and years, the core product type name (removing redundant synonym spam), and all OE numbers from the original title.
-2. Build **Title** in the format `For <Brand> For <Model> <Years>` (max 45 characters including spaces).
+2. Build **Title** in the format `For <Brand> For <Model> <Years>` (max 45 characters including spaces). Always compress consecutive listed years into a range (e.g. `2017 2018 2019` -> `2017-2019`).
 3. Build **Short Title** in the format `<Product Type> <OE Numbers>` (omit OE numbers if none exist; max 75 characters including spaces).
 4. Keep every model and every OE number. If the fitment section exceeds 45 characters, overflow trailing complete `For <Model> <Years>` units to the front of Short Title.
 5. Draft **exactly 3 English bullet points (卖点)** in plain, objective language:

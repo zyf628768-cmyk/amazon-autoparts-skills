@@ -32,6 +32,12 @@ python3 scripts/calc_shipping.py \
 - Use `--sort balanced` when the employee wants cheapest + best value + fastest instead of lowest-price top 3 (`--sort cheapest`).
 - Add `--include-untracked` only if the employee explicitly requests untracked postal options.
 
+## Company Channel Selection Policy (Built into Script)
+
+- **Mexico (墨西哥)**: Restricted exclusively to `云途全球精选专线挂号` channels. Other countries are strictly barred from selecting `全球精选专线挂号`.
+- **Europe (欧洲)**: Prioritize `AMZ 欧洲专线` (`-AMZ`) channels first, then fill remaining top 3 slots by lowest total freight.
+- **Other Countries (其他国家，如美国/加拿大/澳洲等)**: Prioritize `云途全球专线挂号（特惠普货/带电）` first; when the address is an island/remote/military postcode or exceeds standard limits, automatically fall back to island or bulky/postal channels.
+
 ## Output Format
 
 Present the Markdown table returned by `scripts/calc_shipping.py` directly, highlighting the Top 3 channels, transit times, billable weight, surcharges, total RMB cost, and any EU customs or remote-area notes.

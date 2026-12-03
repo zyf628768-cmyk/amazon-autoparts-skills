@@ -50,6 +50,31 @@ LIGHTING_FORBIDDEN_PATTERNS = [
 ]
 
 
+def compress_year_sequences(text):
+    """Compress consecutive years like '2017 2018 2019' or '2017, 2018, 2019' into '2017-2019'."""
+    pattern = re.compile(r"\b((?:19|20)\d{2})(?:(?:\s+|\s*[,/]\s*)((?:19|20)\d{2}))+\b")
+
+    def repl(match):
+        years = [int(y) for y in re.findall(r"(?:19|20)\d{2}", match.group(0))]
+        if len(years) < 2:
+            return match.group(0)
+        # Group into consecutive runs (ascending)
+        runs = []
+        start = prev = years[0]
+        for y in years[1:]:
+            if y == prev + 1:
+                prev = y
+            elif y == prev:
+                continue
+            else:
+                runs.append(f"{start}-{prev}" if prev > start else str(start))
+                start = prev = y
+        runs.append(f"{start}-{prev}" if prev > start else str(start))
+        return " ".join(runs)
+
+    return pattern.sub(repl, text)
+
+
 def group_fitment_units(title_str):
     """Split on 'For ' boundaries. Keep a yearless model grouped with the next dated model only if a year follows."""
     parts = [p.strip() for p in re.split(r"(?=\bFor\s+)", title_str) if p.strip()]
@@ -73,8 +98,8 @@ def group_fitment_units(title_str):
 
 def auto_balance(title, short_title):
     """If title > 45 chars, move trailing fitment groups to the front of short_title."""
-    t = re.sub(r"\s+", " ", title.strip())
-    s = re.sub(r"\s+", " ", short_title.strip())
+    t = compress_year_sequences(re.sub(r"\s+", " ", title.strip()))
+    s = compress_year_sequences(re.sub(r"\s+", " ", short_title.strip()))
 
     if len(t) > TITLE_LIMIT:
         groups = group_fitment_units(t)
@@ -112,7 +137,7 @@ def main():
     parser.add_argument("--json", action="store_true", help="Output JSON")
     args = parser.parse_args()
 
-    t, s = (auto_balance(args.title, args.short_title) if args.auto_fix else (args.title.strip(), args.short_title.strip()))
+    t, s = (auto_balance(args.title, args.short_title) if args.auto_fix else (compress_year_sequences(args.title.strip()), compress_year_sequences(args.short_title.strip())))
     ok_t = len(t) <= TITLE_LIMIT
     ok_s = len(s) <= SHORT_LIMIT
     all_ok = ok_t and ok_s
