@@ -1,0 +1,87 @@
+{
+  "default_target_profit_min_rmb": 200,
+  "default_target_profit_max_rmb": 250,
+  "round_ending": 0.99,
+  "sites": {
+    "US": {
+      "name": "北美-美国站",
+      "region": "北美",
+      "currency": "USD",
+      "symbol": "$",
+      "fx_rate": 6.7,
+      "fee_rate": 0.15
+    },
+    "CA": {
+      "name": "北美-加拿大站",
+      "region": "北美",
+      "currency": "CAD",
+      "symbol": "CA$",
+      "fx_rate": 4.9,
+      "fee_rate": 0.15
+    },
+    "MX": {
+      "name": "北美-墨西哥站",
+      "region": "北美",
+      "currency": "MXN",
+      "symbol": "MX$",
+      "fx_rate": 0.35,
+      "fee_rate": 0.15
+    },
+    "EU": {
+      "name": "欧洲站(欧元区)",
+      "region": "欧洲",
+      "currency": "EUR",
+      "symbol": "€",
+      "fx_rate": 7.6,
+      "fee_rate": 0.30
+    },
+    "DE": {
+      "name": "欧洲-德国站",
+      "region": "欧洲",
+      "currency": "EUR",
+      "symbol": "€",
+      "fx_rate": 7.6,
+      "fee_rate": 0.30
+    },
+    "FR": {
+      "name": "欧洲-法国站",
+      "region": "欧洲",
+      "currency": "EUR",
+      "symbol": "€",
+      "fx_rate": 7.6,
+      "fee_rate": 0.30
+    },
+    "IT": {
+      "name": "欧洲-意大利站",
+      "region": "欧洲",
+      "currency": "EUR",
+      "symbol": "€",
+      "fx_rate": 7.6,
+      "fee_rate": 0.30
+    },
+    "ES": {
+      "name": "欧洲-西班牙站",
+      "region": "欧洲",
+      "currency": "EUR",
+      "symbol": "€",
+      "fx_rate": 7.6,
+      "fee_rate": 0.30
+    },
+    "NL": {
+      "name": "欧洲-荷兰站",
+      "region": "欧洲",
+      "currency": "EUR",
+      "symbol": "€",
+      "fx_rate": 7.6,
+      "fee_rate": 0.30
+    },
+    "UK": {
+      "name": "欧洲-英国站",
+      "region": "欧洲",
+      "currency": "GBP",
+      "symbol": "£",
+      "fx_rate": 8.8,
+      "fee_rate": 0.30
+    }
+  }
+}
