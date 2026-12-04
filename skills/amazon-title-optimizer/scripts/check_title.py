@@ -6,6 +6,7 @@ Auto-normalizes 'Mercedes-Benz' -> 'Benz' and compresses consecutive years (2017
 """
 import argparse
 import json
+import os
 import re
 import sys
 
@@ -173,6 +174,27 @@ def check_missing_for_prefix(bullet_text, vehicle_terms):
     return missing
 
 
+def load_risk_words():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "risk_words.json")
+    if not os.path.exists(path):
+        return []
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f).get("risk_words", [])
+
+
+def check_risk_words(text, risk_words):
+    """Case-insensitive boundary-aware scan against all words from 风险词.xlsx."""
+    hits = []
+    for w in risk_words:
+        # Allow hyphen/space equivalence for phrases like high-quality / high quality
+        esc = re.escape(w.strip()).replace(r"\-", r"[\s-]+").replace(r"\ ", r"\s+")
+        left = r"(?<![A-Za-z0-9])" if re.match(r"^[A-Za-z0-9]", w) else ""
+        right = r"(?![A-Za-z0-9])" if re.search(r"[A-Za-z0-9]$", w) else ""
+        if re.search(left + esc + right, text, re.IGNORECASE):
+            hits.append(w)
+    return hits
+
+
 def check_patterns(text, patterns):
     hits = []
     for pat in patterns:
@@ -203,7 +225,12 @@ def main():
     combined_text = " ".join([t, s] + (args.bullets or []))
     is_lighting = args.is_lighting or bool(LIGHTING_TRIGGER_RE.search(combined_text))
 
+    risk_words = load_risk_words()
     errors = []
+    for label, txt in [("标题", t), ("短标题", s)]:
+        rhits = check_risk_words(txt, risk_words)
+        if rhits:
+            errors.append(f"{label}含风险词表禁用词: {', '.join(rhits)}")
     if is_lighting:
         for label, txt in [("标题", t), ("短标题", s)]:
             lhits = check_patterns(txt, LIGHTING_FORBIDDEN_PATTERNS)
@@ -221,6 +248,9 @@ def main():
                 hits = check_patterns(b, FORBIDDEN_PATTERNS)
                 if hits:
                     errors.append(f"第 {idx} 条卖点含违禁/夸大词: {', '.join(hits)}")
+                rhits = check_risk_words(b, risk_words)
+                if rhits:
+                    errors.append(f"第 {idx} 条卖点含风险词表禁用词: {', '.join(rhits)}")
                 if idx >= 2:
                     mhits = check_patterns(b, MATERIAL_FORBIDDEN_PATTERNS)
                     if mhits:
