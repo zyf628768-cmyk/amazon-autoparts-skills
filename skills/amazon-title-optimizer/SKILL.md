@@ -19,7 +19,7 @@ Fast mode: do NOT read `references/` unless an edge case arises. Run `scripts/ch
   1. Verbatim `<Title> <Short Title>`.
   2. Functional role / mounting position of this part.
   3. Direct replacement / installation / fitment reminder.
-  - **Mandatory `For` before models**: Any brand or model in Bullets 1, 2, or 3 MUST have `For` directly before it (e.g. `For Benz For C300`).
+  - **No brand/model names in Bullets 2 & 3**: ONLY Bullet 1 contains the rewritten title (with `For <Brand> For <Model>`); Bullets 2 and 3 MUST NOT mention any car brand or vehicle model name at all.
   - **Strictly forbidden (Title, Short Title & ALL Bullets)**:
     - All 130 words in `assets/risk_words.json`, especially high-frequency traps: `compatible`, `factory`, `OEM`, `OES`, `original`, `genuine`, `leak`, `spec`, `standard`, `only`, `high-quality`, `perfect`, `best`, `100%`, `certified`, `guaranteed`, `warranty`, `LED`, `halogen`, `bosch`, `mopar`, `acdelco`, `a-premium`, `nismo`, `emissions`, `smog`.
     - No material descriptions (`ABS`, `plastic`, `durable material`, `metal`, `rubber`, `aluminum`, `polycarbonate`).

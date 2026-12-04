@@ -162,16 +162,14 @@ def extract_vehicle_terms(title, short_title):
     return out
 
 
-def check_missing_for_prefix(bullet_text, vehicle_terms):
-    """Return any vehicle brand/model mentioned in bullet_text without 'For ' directly before it."""
-    missing = []
+def check_vehicle_terms_present(bullet_text, vehicle_terms):
+    """Return any vehicle brand/model appearing in Bullets 2 or 3 (only Bullet 1 may contain them)."""
+    found = []
     for term in vehicle_terms:
-        for m in re.finditer(r"(?<![A-Za-z0-9])" + re.escape(term) + r"(?![A-Za-z0-9])", bullet_text, re.IGNORECASE):
-            prefix = bullet_text[:m.start()]
-            if not re.search(r"\bFor\s+$", prefix, re.IGNORECASE):
-                if term not in missing:
-                    missing.append(term)
-    return missing
+        if re.search(r"(?<![A-Za-z0-9])" + re.escape(term) + r"(?![A-Za-z0-9])", bullet_text, re.IGNORECASE):
+            if term not in found:
+                found.append(term)
+    return found
 
 
 def load_risk_words():
@@ -256,9 +254,9 @@ def main():
                     if mhits:
                         errors.append(f"第 {idx} 条卖点含禁用材质描述: {', '.join(mhits)}")
                     vterms = extract_vehicle_terms(t, s)
-                    miss_for = check_missing_for_prefix(b, vterms)
-                    if miss_for:
-                        errors.append(f"第 {idx} 条卖点中车型/品牌前缺少 For: {', '.join(miss_for)}")
+                    vfound = check_vehicle_terms_present(b, vterms)
+                    if vfound:
+                        errors.append(f"第 {idx} 条卖点禁止出现品牌/车型词（仅第 1 条可出现）: {', '.join(vfound)}")
                 if is_lighting:
                     lhits = check_patterns(b, LIGHTING_FORBIDDEN_PATTERNS)
                     if lhits:
