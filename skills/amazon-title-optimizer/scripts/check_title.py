@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 Validate Amazon auto-parts title (<=45 chars), short title (<=75 chars),
-and optional 3 bullet points (exact count, Bullet 1 == full title, zero prohibited words,
-plus automatic LED/RGB/Animation check for lighting products).
+and optional 3 bullet points (exact count, Bullet 1 == full title, zero prohibited/material/lighting words).
+Auto-normalizes 'Mercedes-Benz' -> 'Benz' and compresses consecutive years (2017 2018 2019 -> 2017-2019).
 """
 import argparse
 import json
@@ -35,6 +35,23 @@ FORBIDDEN_PATTERNS = [
     r"顶级",
 ]
 
+MATERIAL_FORBIDDEN_PATTERNS = [
+    r"\babs\b",
+    r"\bplastics?\b",
+    r"\bmaterials?\b",
+    r"\bdurable\s+(?:material|plastic|metal|housing|construction|build|abs)\b",
+    r"\bsturdy\s+(?:material|plastic|metal|abs)\b",
+    r"\bpolycarbonate\b",
+    r"\baluminum\b",
+    r"\baluminium\b",
+    r"\bstainless\s+steel\b",
+    r"\brubber\b",
+    r"\bsilicone\b",
+    r"材质",
+    r"耐用材质",
+    r"塑料",
+]
+
 LIGHTING_TRIGGER_RE = re.compile(
     r"\b(?:light|lights|lamp|lamps|headlight|headlights|headlamp|headlamps|"
     r"taillight|taillights|taillamp|taillamps|fog\s*light|brake\s*light|"
@@ -50,15 +67,21 @@ LIGHTING_FORBIDDEN_PATTERNS = [
 ]
 
 
+def normalize_brands(text):
+    """Replace 'Mercedes-Benz' / 'Mercedes Benz' / 'Mercedes-' with 'Benz'."""
+    text = re.sub(r"\bMercedes[\s-]+Benz\b", "Benz", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bMercedes-\b", "", text, flags=re.IGNORECASE)
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def compress_year_sequences(text):
-    """Compress consecutive years like '2017 2018 2019' or '2017, 2018, 2019' into '2017-2019'."""
+    """Compress consecutive years like '2017 2018 2019' into '2017-2019'."""
     pattern = re.compile(r"\b((?:19|20)\d{2})(?:(?:\s+|\s*[,/]\s*)((?:19|20)\d{2}))+\b")
 
     def repl(match):
         years = [int(y) for y in re.findall(r"(?:19|20)\d{2}", match.group(0))]
         if len(years) < 2:
             return match.group(0)
-        # Group into consecutive runs (ascending)
         runs = []
         start = prev = years[0]
         for y in years[1:]:
@@ -76,7 +99,6 @@ def compress_year_sequences(text):
 
 
 def group_fitment_units(title_str):
-    """Split on 'For ' boundaries. Keep a yearless model grouped with the next dated model only if a year follows."""
     parts = [p.strip() for p in re.split(r"(?=\bFor\s+)", title_str) if p.strip()]
     if len(parts) <= 2:
         return parts
@@ -97,14 +119,12 @@ def group_fitment_units(title_str):
 
 
 def auto_balance(title, short_title):
-    """If title > 45 chars, move trailing fitment groups to the front of short_title."""
-    t = compress_year_sequences(re.sub(r"\s+", " ", title.strip()))
-    s = compress_year_sequences(re.sub(r"\s+", " ", short_title.strip()))
+    t = compress_year_sequences(normalize_brands(title))
+    s = compress_year_sequences(normalize_brands(short_title))
 
     if len(t) > TITLE_LIMIT:
         groups = group_fitment_units(t)
-        kept = []
-        overflow = []
+        kept, overflow = [], []
         for g in groups:
             cand = " ".join(kept + [g])
             if len(cand) <= TITLE_LIMIT and not overflow:
@@ -129,15 +149,18 @@ def check_patterns(text, patterns):
 
 def main():
     parser = argparse.ArgumentParser(description="Validate Amazon title, short title, and 3 bullet points.")
-    parser.add_argument("--title", required=True, help="Main fitment title (<=45 chars)")
-    parser.add_argument("--short-title", required=True, help="Short product title + OE (<=75 chars)")
-    parser.add_argument("--auto-fix", action="store_true", help="Automatically overflow excess fitment groups to short title")
-    parser.add_argument("--is-lighting", action="store_true", help="Force lighting-product forbidden word check (LED/RGB/Animation)")
-    parser.add_argument("--bullets", nargs="*", default=None, help="Optional 3 bullet points to validate")
-    parser.add_argument("--json", action="store_true", help="Output JSON")
+    parser.add_argument("--title", required=True)
+    parser.add_argument("--short-title", required=True)
+    parser.add_argument("--auto-fix", action="store_true")
+    parser.add_argument("--is-lighting", action="store_true")
+    parser.add_argument("--bullets", nargs="*", default=None)
+    parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
-    t, s = (auto_balance(args.title, args.short_title) if args.auto_fix else (compress_year_sequences(args.title.strip()), compress_year_sequences(args.short_title.strip())))
+    t, s = (auto_balance(args.title, args.short_title) if args.auto_fix else (
+        compress_year_sequences(normalize_brands(args.title)),
+        compress_year_sequences(normalize_brands(args.short_title)),
+    ))
     ok_t = len(t) <= TITLE_LIMIT
     ok_s = len(s) <= SHORT_LIMIT
     all_ok = ok_t and ok_s
@@ -163,6 +186,10 @@ def main():
                 hits = check_patterns(b, FORBIDDEN_PATTERNS)
                 if hits:
                     errors.append(f"第 {idx} 条卖点含违禁/夸大词: {', '.join(hits)}")
+                if idx >= 2:
+                    mhits = check_patterns(b, MATERIAL_FORBIDDEN_PATTERNS)
+                    if mhits:
+                        errors.append(f"第 {idx} 条卖点含禁用材质描述: {', '.join(mhits)}")
                 if is_lighting:
                     lhits = check_patterns(b, LIGHTING_FORBIDDEN_PATTERNS)
                     if lhits:
@@ -172,17 +199,9 @@ def main():
         all_ok = False
 
     payload = {
-        "title": t,
-        "title_len": len(t),
-        "title_limit": TITLE_LIMIT,
-        "title_ok": ok_t,
-        "short_title": s,
-        "short_title_len": len(s),
-        "short_title_limit": SHORT_LIMIT,
-        "short_title_ok": ok_s,
-        "is_lighting": is_lighting,
-        "errors": errors,
-        "all_ok": all_ok,
+        "title": t, "title_len": len(t), "title_limit": TITLE_LIMIT, "title_ok": ok_t,
+        "short_title": s, "short_title_len": len(s), "short_title_limit": SHORT_LIMIT, "short_title_ok": ok_s,
+        "is_lighting": is_lighting, "errors": errors, "all_ok": all_ok,
     }
     if args.json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
