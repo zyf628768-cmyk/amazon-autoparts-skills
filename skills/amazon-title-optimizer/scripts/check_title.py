@@ -138,6 +138,41 @@ def auto_balance(title, short_title):
     return t, s
 
 
+def extract_vehicle_terms(title, short_title):
+    """Extract brand/model names following 'For ' in Title/Short Title to enforce 'For <Model>' in bullets."""
+    combined = f"{title} {short_title}"
+    terms = []
+    # Match 'For <Word(s)>' up to next 'For ', year, or common product words
+    for m in re.finditer(r"\bFor\s+([A-Za-z0-9][A-Za-z0-9\-]*(?:\s+[A-Za-z0-9][A-Za-z0-9\-]*)?)", combined):
+        seg = m.group(1).strip()
+        # Strip trailing year if captured
+        seg = re.sub(r"\s+(?:19|20)\d{2}(?:-(?:19|20)\d{2})?$", "", seg).strip()
+        if seg and len(seg) >= 2 and seg.lower() not in ("the", "car", "auto", "front", "rear", "left", "right"):
+            terms.append(seg)
+            first_tok = seg.split()[0]
+            if len(first_tok) >= 2 and first_tok not in terms:
+                terms.append(first_tok)
+    # Deduplicate preserving order
+    seen, out = set(), []
+    for x in terms:
+        if x.lower() not in seen:
+            seen.add(x.lower())
+            out.append(x)
+    return out
+
+
+def check_missing_for_prefix(bullet_text, vehicle_terms):
+    """Return any vehicle brand/model mentioned in bullet_text without 'For ' directly before it."""
+    missing = []
+    for term in vehicle_terms:
+        for m in re.finditer(r"(?<![A-Za-z0-9])" + re.escape(term) + r"(?![A-Za-z0-9])", bullet_text, re.IGNORECASE):
+            prefix = bullet_text[:m.start()]
+            if not re.search(r"\bFor\s+$", prefix, re.IGNORECASE):
+                if term not in missing:
+                    missing.append(term)
+    return missing
+
+
 def check_patterns(text, patterns):
     hits = []
     for pat in patterns:
@@ -190,6 +225,10 @@ def main():
                     mhits = check_patterns(b, MATERIAL_FORBIDDEN_PATTERNS)
                     if mhits:
                         errors.append(f"第 {idx} 条卖点含禁用材质描述: {', '.join(mhits)}")
+                    vterms = extract_vehicle_terms(t, s)
+                    miss_for = check_missing_for_prefix(b, vterms)
+                    if miss_for:
+                        errors.append(f"第 {idx} 条卖点中车型/品牌前缺少 For: {', '.join(miss_for)}")
                 if is_lighting:
                     lhits = check_patterns(b, LIGHTING_FORBIDDEN_PATTERNS)
                     if lhits:

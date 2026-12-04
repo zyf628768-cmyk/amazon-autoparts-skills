@@ -20,6 +20,7 @@ Fast mode: do NOT read `references/` unless an edge case arises. Run `scripts/ch
   2. Functional role / compatibility feature of this part.
   3. Direct replacement / installation / fitment reminder feature.
   - **Forbidden**: No hype words (`perfect`, `high performance`, `high standard`, `best`, `top quality`, `100%`, `guaranteed`, `warranty`, `genuine`). No material descriptions (`ABS`, `plastic`, `durable material`, `metal`, `rubber`, `aluminum`, `polycarbonate`, etc.).
+  - **Mandatory `For` before models in bullets**: Any brand or vehicle model mentioned in Bullets 1, 2, or 3 MUST have `For` directly before it (e.g. `For Benz For C300`, never bare `C300` or `Fits C300`).
 
 ## Execute & Output
 
